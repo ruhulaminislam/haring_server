@@ -2,8 +2,19 @@ import express from 'express';
 import cors from 'cors';
 import 'dotenv/config'
 import { MongoClient, ObjectId } from 'mongodb';
+import Stripe from 'stripe';
+import { createRemoteJWKSet, jwtVerify } from 'jose';
 
+// Stripe is only ever used on the backend with the secret key.
+const stripe = new Stripe(process.env.STRIPE_SECRET_KEY);
 
+// The Next.js client hosts Better Auth (JWT issuer, audience and JWKS).
+const clientUrl = (
+  process.env.CLIENT_URL ||
+  process.env.BETTER_AUTH_URL ||
+  'http://localhost:3000'
+).replace(/\/$/, '');
+const jwks = createRemoteJWKSet(new URL(`${clientUrl}/api/auth/jwks`));
 
 
 //create an instance of the Express application
@@ -31,6 +42,83 @@ export async function connectToMongoDB() {
   const clientInstance = await connectToMongoDB();
   const db = clientInstance.db('CourseHub');
   const coursesCollection = db.collection('courses');
+  const usersCollection = db.collection('user');
+
+// Verify the Better Auth JWT and load the current user from the database.
+async function verifyToken(req, res, next) {
+  try {
+    const authHeader = req.headers.authorization || '';
+    const token = authHeader.startsWith('Bearer ')
+      ? authHeader.slice('Bearer '.length).trim()
+      : '';
+
+    if (!token) {
+      return res.status(401).json({
+        success: false,
+        message: 'Authentication required'
+      });
+    }
+
+    const { payload } = await jwtVerify(token, jwks, {
+      issuer: clientUrl,
+      audience: clientUrl
+    });
+
+    if (!payload.sub) {
+      return res.status(401).json({
+        success: false,
+        message: 'Invalid token'
+      });
+    }
+
+    const userId = ObjectId.isValid(payload.sub)
+      ? new ObjectId(payload.sub)
+      : payload.sub;
+    const user = await usersCollection.findOne({ _id: userId });
+
+    if (!user) {
+      return res.status(401).json({
+        success: false,
+        message: 'User not found'
+      });
+    }
+
+    if (user.banned) {
+      return res.status(403).json({
+        success: false,
+        message: 'User is blocked'
+      });
+    }
+
+    req.user = {
+      id: user._id.toString(),
+      name: user.name,
+      email: user.email,
+      role: user.role
+    };
+
+    next();
+  } catch (error) {
+    return res.status(401).json({
+      success: false,
+      message: 'Invalid or expired token'
+    });
+  }
+}
+
+// Allow only users with one of the given roles.
+function verifyRole(...roles) {
+  return (req, res, next) => {
+    if (!req.user || !roles.includes(req.user.role)) {
+      return res.status(403).json({
+        success: false,
+        message: 'You do not have permission to perform this action'
+      });
+    }
+
+    next();
+  };
+}
 
 app.get('/', (req, res) => {
   res.send('Hello World!');
@@ -134,9 +222,133 @@ app.get('/courses', async (req, res) => {
 // Get a single course by ID
 app.get('/courses/:id', async (req, res) => {
   const id = req.params.id;
-  const course = await coursesCollection.findOne({ _id: new ObjectId(id) });
-  res.send(course);
+
+  try {
+    if (!ObjectId.isValid(id)) {
+      return res.status(404).json({
+        success: false,
+        message: 'Course not found'
+      });
+    }
+
+    const course = await coursesCollection.findOne({ _id: new ObjectId(id) });
+
+    if (!course) {
+      return res.status(404).json({
+        success: false,
+        message: 'Course not found'
+      });
+    }
+
+    res.send(course);
+  } catch (error) {
+    res.status(500).json({
+      success: false,
+      message: 'Failed to fetch course'
+    });
+  }
 });
+// Create a Stripe Checkout Session for a course using its database price
+app.post('/payments/create-checkout-session', verifyToken, verifyRole('student'), async (req, res) => {
+  try {
+    const { courseId } = req.body || {};
+
+    if (typeof courseId !== 'string' || !ObjectId.isValid(courseId)) {
+      return res.status(400).json({
+        success: false,
+        message: 'A valid courseId is required'
+      });
+    }
+
+    const course = await coursesCollection.findOne({
+      _id: new ObjectId(courseId)
+    });
+
+    if (!course) {
+      return res.status(404).json({
+        success: false,
+        message: 'Course not found'
+      });
+    }
+
+    if (!course.title || !course.instructorId) {
+      return res.status(400).json({
+        success: false,
+        message: 'Course is missing required information'
+      });
+    }
+
+    const price = Number(course.price);
+
+    if (!Number.isFinite(price) || price <= 0) {
+      return res.status(400).json({
+        success: false,
+        message: 'Course does not have a valid price'
+      });
+    }
+
+    const unitAmount = Math.round(price * 100);
+
+    if (unitAmount < 1) {
+      return res.status(400).json({
+        success: false,
+        message: 'Course does not have a valid price'
+      });
+    }
+
+    const student = req.user;
+    const courseIdString = course._id.toString();
+
+    const session = await stripe.checkout.sessions.create({
+      mode: 'payment',
+      adaptive_pricing: { enabled: false },
+      line_items: [
+        {
+          price_data: {
+            currency: 'usd',
+            product_data: {
+              name: course.title
+            },
+            unit_amount: unitAmount
+          },
+          quantity: 1
+        }
+      ],
+      customer_email: student.email,
+      metadata: {
+        courseId: courseIdString,
+        studentId: student.id,
+        instructorId: String(course.instructorId),
+        instructorEmail: String(course.instructorEmail || '')
+      },
+      success_url: `${clientUrl}/payment/success?session_id={CHECKOUT_SESSION_ID}&courseId=${encodeURIComponent(courseIdString)}`,
+      cancel_url: `${clientUrl}/payment/cancel?courseId=${encodeURIComponent(courseIdString)}`
+    });
+
+    return res.status(200).json({
+      success: true,
+      data: {
+        url: session.url,
+        sessionId: session.id
+      }
+    });
+  } catch (error) {
+    console.error('Failed to create checkout session:', error);
+
+    const statusCode =
+      Number.isInteger(error?.statusCode) &&
+      error.statusCode >= 400 &&
+      error.statusCode < 600
+        ? error.statusCode
+        : 500;
+
+    return res.status(statusCode).json({
+      success: false,
+      message: 'Failed to create checkout session'
+    });
+  }
+});
+
 app.listen(port, () => {
   console.log(`Example app listening on port ${port}`);
 });
