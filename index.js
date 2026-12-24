@@ -603,6 +603,47 @@ app.get('/instructor-requests', verifyToken, async (req, res) => {
   }
 });
 
+// Cancel own instructor request (student only)
+app.delete('/instructor-requests', verifyToken, verifyRole('student'), async (req, res) => {
+  try {
+    const result = await usersCollection.findOneAndUpdate(
+      {
+        _id: new ObjectId(req.user.id),
+        instructorRequestStatus: 'pending'
+      },
+      {
+        $unset: {
+          instructorRequest: '',
+          instructorRequestStatus: ''
+        },
+        $set: { updatedAt: new Date() }
+      },
+      { returnDocument: 'after' }
+    );
+
+    const user = result?.value ?? result;
+
+    if (!user) {
+      return res.status(404).json({
+        success: false,
+        message: 'No pending instructor request found'
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+      message: 'Instructor request cancelled',
+      data: user
+    });
+  } catch (error) {
+    console.error('Failed to cancel instructor request:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to cancel instructor request'
+    });
+  }
+});
+
 // Update instructor request status (admin only)
 app.patch('/instructor-requests/:id', verifyToken, verifyRole('admin'), async (req, res) => {
   try {
