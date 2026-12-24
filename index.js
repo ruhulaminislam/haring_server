@@ -29,10 +29,22 @@ export async function connectToMongoDB() {
 
 
   const clientInstance = await connectToMongoDB();
-  const db = clientInstance.db('harin');
+  const db = clientInstance.db('CourseHub');
+  const coursesCollection = db.collection('courses');
 
 app.get('/', (req, res) => {
   res.send('Hello World!');
+});
+// Create a new course instructor
+app.post('/courses', async (req, res) => {
+  const course = req.body;
+  const result = await coursesCollection.insertOne(course);
+  res.send(result);
+});
+// Get all courses public
+app.get('/courses', async (req, res) => {
+  const courses = await coursesCollection.find().toArray();
+  res.send(courses);
 });
 app.listen(port, () => {
   console.log(`Example app listening on port ${port}`);
