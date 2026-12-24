@@ -254,6 +254,114 @@ app.get('/courses/:id',verifyToken, async (req, res) => {
     });
   }
 });
+
+// Update a course (instructor owner only)
+app.patch('/courses/:id', verifyToken, verifyRole('instructor'), async (req, res) => {
+  try {
+    const { id } = req.params;
+
+    if (!ObjectId.isValid(id)) {
+      return res.status(404).json({
+        success: false,
+        message: 'Course not found'
+      });
+    }
+
+    const course = await coursesCollection.findOne({
+      _id: new ObjectId(id)
+    });
+
+    if (!course) {
+      return res.status(404).json({
+        success: false,
+        message: 'Course not found'
+      });
+    }
+
+    if (String(course.instructorId) !== req.user.id) {
+      return res.status(403).json({
+        success: false,
+        message: 'You can only update your own courses'
+      });
+    }
+
+    const editableFields = [
+      'title',
+      'description',
+      'category',
+      'level',
+      'price',
+      'duration',
+      'thumbnail'
+    ];
+
+    const updates = {};
+    for (const field of editableFields) {
+      if (req.body && req.body[field] !== undefined) {
+        updates[field] = req.body[field];
+      }
+    }
+    updates.updatedAt = new Date();
+
+    const result = await coursesCollection.findOneAndUpdate(
+      { _id: new ObjectId(id) },
+      { $set: updates },
+      { returnDocument: 'after' }
+    );
+
+    const updatedCourse = result?.value ?? result;
+
+    return res.status(200).json({
+      success: true,
+      message: 'Course updated successfully',
+      data: updatedCourse
+    });
+  } catch (error) {
+    console.error('Failed to update course:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to update course'
+    });
+  }
+});
+
+// Delete a course (admin only)
+app.delete('/courses/:id', verifyToken, verifyRole('admin'), async (req, res) => {
+  try {
+    const { id } = req.params;
+
+    if (!ObjectId.isValid(id)) {
+      return res.status(404).json({
+        success: false,
+        message: 'Course not found'
+      });
+    }
+
+    const course = await coursesCollection.findOne({
+      _id: new ObjectId(id)
+    });
+
+    if (!course) {
+      return res.status(404).json({
+        success: false,
+        message: 'Course not found'
+      });
+    }
+
+    await coursesCollection.deleteOne({ _id: new ObjectId(id) });
+
+    return res.status(200).json({
+      success: true,
+      message: 'Course deleted successfully'
+    });
+  } catch (error) {
+    console.error('Failed to delete course:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to delete course'
+    });
+  }
+});
 // get all enrollaments for a student
 app.get('/enrollments', verifyToken, verifyRole('student'), async (req, res) => {
   try {
