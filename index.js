@@ -384,6 +384,28 @@ app.get('/enrollments', verifyToken, verifyRole('student'), async (req, res) => 
   }
 });
 
+// Get all enrollments with payment info (admin only)
+app.get('/admin/enrollments', verifyToken, verifyRole('admin'), async (req, res) => {
+  try {
+    const enrollments = await enrollmentsCollection
+      .find({})
+      .sort({ createdAt: -1 })
+      .toArray();
+
+    res.status(200).json({
+      success: true,
+      count: enrollments.length,
+      data: enrollments
+    });
+  } catch (error) {
+    console.error('Failed to fetch all enrollments:', error);
+    res.status(500).json({
+      success: false,
+      message: 'Failed to fetch enrollments'
+    });
+  }
+});
+
 
 
 
