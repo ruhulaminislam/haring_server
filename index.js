@@ -4,6 +4,7 @@ import 'dotenv/config'
 import { MongoClient, ObjectId } from 'mongodb';
 import Stripe from 'stripe';
 import { createRemoteJWKSet, jwtVerify } from 'jose';
+import e from 'express';
 
 // Stripe is only ever used on the backend with the secret key.
 const stripe = new Stripe(process.env.STRIPE_SECRET_KEY);
@@ -89,18 +90,12 @@ async function verifyToken(req, res, next) {
       });
     }
 
-    if (user.banned || user.isBlocked) {
-      return res.status(403).json({
-        success: false,
-        message: 'User is blocked'
-      });
-    }
-
     req.user = {
       id: user._id.toString(),
       name: user.name,
       email: user.email,
-      role: user.role
+      role: user.role,
+      isBlocked: Boolean(user.banned || user.isBlocked)
     };
 
     next();
@@ -115,6 +110,13 @@ async function verifyToken(req, res, next) {
 // Allow only users with one of the given roles.
 function verifyRole(...roles) {
   return (req, res, next) => {
+    if (req.user?.isBlocked) {
+      return res.status(403).json({
+        success: false,
+        message: 'User is blocked'
+      });
+    }
+
     if (!req.user || !roles.includes(req.user.role)) {
       return res.status(403).json({
         success: false,
@@ -654,6 +656,13 @@ app.post('/instructor-requests', verifyToken, verifyRole('student'), async (req,
 // Get instructor requests (student or admin)
 app.get('/instructor-requests', verifyToken, async (req, res) => {
   try {
+    if (req.user.isBlocked) {
+      return res.status(403).json({
+        success: false,
+        message: 'User is blocked'
+      });
+    }
+
     if (req.user.role === 'student') {
       const user = await usersCollection.findOne({
         _id: new ObjectId(req.user.id)
@@ -1170,3 +1179,5 @@ app.patch('/users/:id/status', verifyToken, verifyRole('admin'), async (req, res
 app.listen(port, () => {
   console.log(`Example app listening on port ${port}`);
 });
+
+export default app;
