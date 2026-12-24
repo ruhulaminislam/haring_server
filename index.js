@@ -43,6 +43,7 @@ export async function connectToMongoDB() {
   const db = clientInstance.db('CourseHub');
   const coursesCollection = db.collection('courses');
   const usersCollection = db.collection('user');
+  const enrollmentsCollection = db.collection('enrollments');
 
 // Verify the Better Auth JWT and load the current user from the database.
 async function verifyToken(req, res, next) {
