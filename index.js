@@ -45,6 +45,11 @@ export async function connectToMongoDB() {
   const usersCollection = db.collection('user');
   const enrollmentsCollection = db.collection('enrollments');
 
+  await enrollmentsCollection.createIndex(
+    { studentId: 1, courseId: 1 },
+    { unique: true }
+  );
+
 // Verify the Better Auth JWT and load the current user from the database.
 async function verifyToken(req, res, next) {
   try {
@@ -346,6 +351,196 @@ app.post('/payments/create-checkout-session', verifyToken, verifyRole('student')
     return res.status(statusCode).json({
       success: false,
       message: 'Failed to create checkout session'
+    });
+  }
+});
+
+// Verify a completed Stripe Checkout Session and save the enrollment
+app.post('/payments/verify-checkout-session', verifyToken, verifyRole('student'), async (req, res) => {
+  try {
+    const { sessionId } = req.body || {};
+
+    if (typeof sessionId !== 'string' || !sessionId.trim().startsWith('cs_')) {
+      return res.status(400).json({
+        success: false,
+        message: 'A valid checkout session ID is required'
+      });
+    }
+
+    let session;
+
+    try {
+      session = await stripe.checkout.sessions.retrieve(sessionId.trim());
+    } catch (error) {
+      if (error?.statusCode === 404) {
+        return res.status(404).json({
+          success: false,
+          message: 'Checkout session not found'
+        });
+      }
+
+      throw error;
+    }
+
+    if (session.mode !== 'payment') {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid checkout session'
+      });
+    }
+
+    if (session.status !== 'complete' || session.payment_status !== 'paid') {
+      return res.status(400).json({
+        success: false,
+        message: 'Payment has not been completed'
+      });
+    }
+
+    const metadata = session.metadata || {};
+    const sessionCourseId = metadata.courseId;
+    const sessionStudentId = metadata.studentId;
+
+    if (
+      typeof sessionCourseId !== 'string' ||
+      !ObjectId.isValid(sessionCourseId)
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: 'Checkout session is missing course information'
+      });
+    }
+
+    if (sessionStudentId !== req.user.id) {
+      return res.status(403).json({
+        success: false,
+        message: 'Checkout session does not belong to this student'
+      });
+    }
+
+    const course = await coursesCollection.findOne({
+      _id: new ObjectId(sessionCourseId)
+    });
+
+    if (!course) {
+      return res.status(404).json({
+        success: false,
+        message: 'Course not found'
+      });
+    }
+
+    const price = Number(course.price);
+    const expectedAmount = Math.round(price * 100);
+
+    if (
+      !Number.isFinite(price) ||
+      price <= 0 ||
+      expectedAmount < 1 ||
+      session.amount_total !== expectedAmount ||
+      String(session.currency).toLowerCase() !== 'usd'
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: 'Payment amount does not match the course price'
+      });
+    }
+
+    const enrollmentFilter = {
+      studentId: req.user.id,
+      courseId: course._id
+    };
+
+    const existingEnrollment = await enrollmentsCollection.findOne(
+      enrollmentFilter
+    );
+
+    if (
+      existingEnrollment &&
+      (existingEnrollment.status === 'paid' ||
+        existingEnrollment.status === 'completed')
+    ) {
+      return res.status(200).json({
+        success: true,
+        message: 'Course enrollment is already confirmed',
+        data: {
+          enrollment: existingEnrollment,
+          alreadyVerified: true
+        }
+      });
+    }
+
+    const now = new Date();
+    const paymentIntentId =
+      typeof session.payment_intent === 'string'
+        ? session.payment_intent
+        : session.payment_intent?.id || null;
+    const enrollmentUpdate = {
+      $set: {
+        instructorId: String(course.instructorId),
+        amount: price,
+        status: 'paid',
+        payment: {
+          gateway: 'stripe',
+          intentId: paymentIntentId,
+          status: 'succeeded',
+          paidAt: now
+        },
+        updatedAt: now
+      },
+      $setOnInsert: {
+        studentId: req.user.id,
+        courseId: course._id,
+        createdAt: now
+      }
+    };
+
+    let enrollment;
+
+    try {
+      const result = await enrollmentsCollection.findOneAndUpdate(
+        enrollmentFilter,
+        enrollmentUpdate,
+        { upsert: true, returnDocument: 'after' }
+      );
+      enrollment = result?.value ?? result;
+    } catch (error) {
+      if (error?.code !== 11000) {
+        throw error;
+      }
+
+      const existingAfterRace = await enrollmentsCollection.findOne(
+        enrollmentFilter
+      );
+
+      if (
+        existingAfterRace &&
+        (existingAfterRace.status === 'paid' ||
+          existingAfterRace.status === 'completed')
+      ) {
+        enrollment = existingAfterRace;
+      } else {
+        const result = await enrollmentsCollection.findOneAndUpdate(
+          enrollmentFilter,
+          { $set: enrollmentUpdate.$set },
+          { returnDocument: 'after' }
+        );
+        enrollment = result?.value ?? result;
+      }
+    }
+
+    return res.status(200).json({
+      success: true,
+      message: 'Payment verified and enrollment confirmed',
+      data: {
+        enrollment,
+        alreadyVerified: false
+      }
+    });
+  } catch (error) {
+    console.error('Failed to verify checkout session:', error);
+
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to verify payment'
     });
   }
 });
