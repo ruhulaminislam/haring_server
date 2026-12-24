@@ -89,7 +89,7 @@ async function verifyToken(req, res, next) {
       });
     }
 
-    if (user.banned) {
+    if (user.banned || user.isBlocked) {
       return res.status(403).json({
         success: false,
         message: 'User is blocked'
@@ -926,6 +926,148 @@ app.post('/payments/verify-checkout-session', verifyToken, verifyRole('student')
     return res.status(500).json({
       success: false,
       message: 'Failed to verify payment'
+    });
+  }
+});
+
+// Get all users (admin only)
+app.get('/users', verifyToken, verifyRole('admin'), async (req, res) => {
+  try {
+    const users = await usersCollection
+      .find({})
+      .sort({ createdAt: -1 })
+      .toArray();
+
+    return res.status(200).json({
+      success: true,
+      count: users.length,
+      data: users
+    });
+  } catch (error) {
+    console.error('Failed to fetch users:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to fetch users'
+    });
+  }
+});
+
+const USER_ROLES = ['student', 'instructor', 'admin'];
+
+// Change a user's role (admin only)
+app.patch('/users/:id/role', verifyToken, verifyRole('admin'), async (req, res) => {
+  try {
+    const { id } = req.params;
+
+    if (!ObjectId.isValid(id)) {
+      return res.status(404).json({
+        success: false,
+        message: 'User not found'
+      });
+    }
+
+    const role = String(req.body?.role || '').toLowerCase();
+
+    if (!USER_ROLES.includes(role)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Role must be student, instructor, or admin'
+      });
+    }
+
+    const result = await usersCollection.findOneAndUpdate(
+      { _id: new ObjectId(id) },
+      {
+        $set: {
+          role,
+          updatedAt: new Date()
+        }
+      },
+      { returnDocument: 'after' }
+    );
+
+    const user = result?.value ?? result;
+
+    if (!user) {
+      return res.status(404).json({
+        success: false,
+        message: 'User not found'
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+      message: 'User role updated',
+      data: user
+    });
+  } catch (error) {
+    console.error('Failed to update user role:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to update user role'
+    });
+  }
+});
+
+// Block or unblock a user (admin only)
+app.patch('/users/:id/status', verifyToken, verifyRole('admin'), async (req, res) => {
+  try {
+    const { id } = req.params;
+
+    if (!ObjectId.isValid(id)) {
+      return res.status(404).json({
+        success: false,
+        message: 'User not found'
+      });
+    }
+
+    const isBlocked = req.body?.isBlocked;
+
+    if (typeof isBlocked !== 'boolean') {
+      return res.status(400).json({
+        success: false,
+        message: 'isBlocked must be true or false'
+      });
+    }
+
+    if (isBlocked && id === req.user.id) {
+      return res.status(400).json({
+        success: false,
+        message: 'You cannot block your own account'
+      });
+    }
+
+    const result = await usersCollection.findOneAndUpdate(
+      { _id: new ObjectId(id) },
+      {
+        $set: {
+          isBlocked,
+          banned: isBlocked,
+          updatedAt: new Date()
+        }
+      },
+      { returnDocument: 'after' }
+    );
+
+    const user = result?.value ?? result;
+
+    if (!user) {
+      return res.status(404).json({
+        success: false,
+        message: 'User not found'
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+      message: isBlocked ? 'User blocked' : 'User unblocked',
+      data: user
+    });
+  } catch (error) {
+    console.error('Failed to update user status:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to update user status'
     });
   }
 });
