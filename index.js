@@ -384,6 +384,79 @@ app.get('/enrollments', verifyToken, verifyRole('student'), async (req, res) => 
   }
 });
 
+// Get students enrolled in the logged-in instructor's courses
+app.get('/instructor/students', verifyToken, verifyRole('instructor'), async (req, res) => {
+  try {
+    const courses = await coursesCollection
+      .find(
+        { instructorId: req.user.id },
+        { projection: { title: 1 } }
+      )
+      .toArray();
+
+    if (courses.length === 0) {
+      return res.status(200).json({
+        success: true,
+        count: 0,
+        data: []
+      });
+    }
+
+    const courseIds = courses.map((course) => course._id);
+    const courseTitles = new Map(
+      courses.map((course) => [course._id.toString(), course.title])
+    );
+
+    const enrollments = await enrollmentsCollection
+      .find({ courseId: { $in: courseIds } })
+      .sort({ createdAt: -1 })
+      .toArray();
+
+    const studentIds = [
+      ...new Set(
+        enrollments
+          .map((item) => item.studentId)
+          .filter((id) => typeof id === 'string' && ObjectId.isValid(id))
+          .map((id) => new ObjectId(id))
+      )
+    ];
+
+    const students = await usersCollection
+      .find(
+        { _id: { $in: studentIds } },
+        { projection: { name: 1, email: 1 } }
+      )
+      .toArray();
+
+    const studentMap = new Map(
+      students.map((student) => [
+        student._id.toString(),
+        { name: student.name, email: student.email }
+      ])
+    );
+
+    const data = enrollments.map((item) => ({
+      ...item,
+      courseTitle:
+        courseTitles.get(String(item.courseId?._id || item.courseId)) ||
+        null,
+      student: studentMap.get(String(item.studentId)) || null
+    }));
+
+    return res.status(200).json({
+      success: true,
+      count: data.length,
+      data
+    });
+  } catch (error) {
+    console.error('Failed to fetch instructor students:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to fetch students'
+    });
+  }
+});
+
 // Get all enrollments with payment info (admin only)
 app.get('/admin/enrollments', verifyToken, verifyRole('admin'), async (req, res) => {
   try {
