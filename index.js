@@ -130,7 +130,7 @@ app.get('/', (req, res) => {
   res.send('Hello World!');
 });
 // Create a new course instructor
-app.post('/courses', async (req, res) => {
+app.post('/courses',verifyToken, verifyRole('instructor'), async (req, res) => {
   const course = {
     ...req.body,
     createdAt: new Date(),
@@ -226,7 +226,7 @@ app.get('/courses', async (req, res) => {
 });
 
 // Get a single course by ID
-app.get('/courses/:id', async (req, res) => {
+app.get('/courses/:id',verifyToken, async (req, res) => {
   const id = req.params.id;
 
   try {
@@ -254,6 +254,32 @@ app.get('/courses/:id', async (req, res) => {
     });
   }
 });
+// get all enrollaments for a student
+app.get('/enrollments', verifyToken, verifyRole('student'), async (req, res) => {
+  try {
+    const studentId = req.user.id;
+
+    const enrollments = await enrollmentsCollection
+      .find({ studentId })
+      .toArray();
+
+    res.status(200).json({
+      success: true,
+      data: enrollments
+    });
+  } catch (error) {
+    console.error('Failed to fetch enrollments:', error);
+    res.status(500).json({
+      success: false,
+      message: 'Failed to fetch enrollments'
+    });
+  }
+});
+
+
+
+
+
 // Create a Stripe Checkout Session for a course using its database price
 app.post('/payments/create-checkout-session', verifyToken, verifyRole('student'), async (req, res) => {
   try {
