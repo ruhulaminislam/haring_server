@@ -381,6 +381,216 @@ app.post('/payments/create-checkout-session', verifyToken, verifyRole('student')
   }
 });
 
+const REQUEST_STATUSES = ['pending', 'approved', 'rejected'];
+
+// Student requests to become an instructor
+app.post('/instructor-requests', verifyToken, verifyRole('student'), async (req, res) => {
+  try {
+    const studentId = new ObjectId(req.user.id);
+
+    const existing = await usersCollection.findOne(
+      { _id: studentId, instructorRequestStatus: { $in: ['pending', 'approved'] } },
+      { projection: { instructorRequestStatus: 1 } }
+    );
+
+    if (existing?.instructorRequestStatus === 'approved') {
+      return res.status(409).json({
+        success: false,
+        message: 'You are already an instructor'
+      });
+    }
+
+    if (existing) {
+      return res.status(409).json({
+        success: false,
+        message: 'You already have a pending instructor request'
+      });
+    }
+
+    const now = new Date();
+
+    const result = await usersCollection.findOneAndUpdate(
+      { _id: studentId },
+      {
+        $set: {
+          instructorRequestStatus: 'pending',
+          instructorRequest: {
+            status: 'pending',
+            requestedAt: now,
+            updatedAt: now
+          },
+          updatedAt: now
+        }
+      },
+      { returnDocument: 'after' }
+    );
+
+    const user = result?.value ?? result;
+
+    if (!user) {
+      return res.status(404).json({
+        success: false,
+        message: 'User not found'
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+      message: 'Instructor request submitted',
+      data: user
+    });
+  } catch (error) {
+    console.error('Failed to create instructor request:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to submit instructor request'
+    });
+  }
+});
+
+// Get instructor requests (student or admin)
+app.get('/instructor-requests', verifyToken, async (req, res) => {
+  try {
+    if (req.user.role === 'student') {
+      const user = await usersCollection.findOne({
+        _id: new ObjectId(req.user.id)
+      });
+
+      if (!user?.instructorRequestStatus) {
+        return res.status(404).json({
+          success: false,
+          message: 'Instructor request not found'
+        });
+      }
+
+      return res.status(200).json({
+        success: true,
+        data: user
+      });
+    }
+
+    if (req.user.role === 'admin') {
+      const requests = await usersCollection
+        .find({ instructorRequestStatus: { $in: REQUEST_STATUSES } })
+        .sort({ 'instructorRequest.requestedAt': -1, updatedAt: -1 })
+        .toArray();
+
+      return res.status(200).json({
+        success: true,
+        count: requests.length,
+        data: requests
+      });
+    }
+
+    return res.status(403).json({
+      success: false,
+      message: 'You do not have permission to perform this action'
+    });
+  } catch (error) {
+    console.error('Failed to fetch instructor requests:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to fetch instructor requests'
+    });
+  }
+});
+
+// Update instructor request status (admin only)
+app.patch('/instructor-requests/:id', verifyToken, verifyRole('admin'), async (req, res) => {
+  try {
+    const { id } = req.params;
+
+    if (!ObjectId.isValid(id)) {
+      return res.status(400).json({
+        success: false,
+        message: 'A valid request ID is required'
+      });
+    }
+
+    const requestedStatus = String(
+      (req.body && (req.body.status || req.body.action || req.body.decision)) || ''
+    ).toLowerCase();
+
+    let newStatus;
+
+    if (['approve', 'approved'].includes(requestedStatus)) {
+      newStatus = 'approved';
+    } else if (['reject', 'rejected'].includes(requestedStatus)) {
+      newStatus = 'rejected';
+    } else {
+      return res.status(400).json({
+        success: false,
+        message: 'Status must be approved or rejected'
+      });
+    }
+
+    const now = new Date();
+    const reason =
+      newStatus === 'rejected' && req.body && typeof req.body.reason === 'string'
+        ? req.body.reason
+        : null;
+
+    const update = {
+      $set: {
+        instructorRequestStatus: newStatus,
+        'instructorRequest.status': newStatus,
+        'instructorRequest.updatedAt': now,
+        'instructorRequest.reviewedAt': now,
+        'instructorRequest.reviewedBy': req.user.id,
+        updatedAt: now
+      }
+    };
+
+    if (newStatus === 'approved') {
+      update.$set.role = 'instructor';
+    } else {
+      update.$set.role = 'student';
+    }
+
+    if (reason) {
+      update.$set['instructorRequest.rejectionReason'] = reason;
+    }
+
+    const result = await usersCollection.findOneAndUpdate(
+      { _id: new ObjectId(id), instructorRequestStatus: 'pending' },
+      update,
+      { returnDocument: 'after' }
+    );
+
+    const user = result?.value ?? result;
+
+    if (!user) {
+      const existing = await usersCollection.findOne({ _id: new ObjectId(id) });
+
+      if (!existing || !existing.instructorRequestStatus) {
+        return res.status(404).json({
+          success: false,
+          message: 'Instructor request not found'
+        });
+      }
+
+      return res.status(409).json({
+        success: false,
+        message: 'Only pending instructor requests can be updated'
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+      message: newStatus === 'approved'
+        ? 'Instructor request approved'
+        : 'Instructor request rejected',
+      data: user
+    });
+  } catch (error) {
+    console.error('Failed to update instructor request:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to update instructor request'
+    });
+  }
+});
+
 // Verify a completed Stripe Checkout Session and save the enrollment
 app.post('/payments/verify-checkout-session', verifyToken, verifyRole('student'), async (req, res) => {
   try {
